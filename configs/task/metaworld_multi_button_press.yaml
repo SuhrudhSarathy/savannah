@@ -11,5 +11,6 @@ config:
   batch_size: 128
   num_workers: 4
   train_fraction: 0.95
+  num_episodes: null # cap total episodes used (random subset, then split); null = all
   cache_in_memory: false
   augmentation: ${augmentation}

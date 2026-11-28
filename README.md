@@ -220,6 +220,18 @@ checkpoints under `<checkpoint_root>/<name>` instead (e.g. on a larger data driv
 
 ### Cloud / GPU box helpers
 
+To bring up a fresh server in one step, copy `infra/bootstrap.sh` and a `.env` (from
+`infra/.env.example`, with `HF_TOKEN` and `WANDB_API_KEY`) into one directory on it and run
+`bash bootstrap.sh`. It does the following:
+- installs the system packages and uv
+- clones savannah and franka_sim from GitHub and installs everything
+- logs into W&B and Hugging Face, checking both keys and access to the gated DINOv3 model
+- picks a working MuJoCo rendering backend
+- runs sanity checks
+
+Pass `--train` to also start `configs/experiments.yaml` in a tmux session (`tmux attach -t savannah`).
+Re-running it updates the checkouts.
+
 `infra/run_train.sh` runs a single training job and can optionally tear down a vast.ai instance
 afterwards (including when training fails); `infra/run_multi_train.sh` does the same for a batch
 (`infra/multi_run.py`) run:

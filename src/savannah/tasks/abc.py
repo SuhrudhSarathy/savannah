@@ -535,6 +535,7 @@ class ABCPutBottlesTask(BaseRobotTask):
             self.config.cameras,
             self.config.obs_horizon,
             self.config.action_horizon,
+            max_episodes=self.config.num_episodes,
             image_size=self.config.image_size,
         )
         val_dataset = ABCEpisodeDataset(

@@ -12,5 +12,6 @@ config:
   batch_size: 32
   num_workers: 4
   val_episodes: 5
+  num_episodes: null # cap train episodes (first N of train_sim); null = all
   use_language: false
   augmentation: ${augmentation}

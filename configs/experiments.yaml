@@ -7,27 +7,46 @@
 # (e.g. a larger data drive on the training box).
 
 # VRAM one run needs, used to fit several runs on a single GPU (never more
-# runs than experiments). A trainable DINOv3 ViT-S on 3 cameras x 2 frames at
-# 224 px, batch 32, is a rough 20 GB estimate.
+# runs than experiments). A trainable DINOv3 ViT-S on 2 cameras x 2 frames at
+# 224 px, batch 32, is a rough 15-20 GB estimate.
 vram_per_run_gb: 24
 # checkpoint_root: /path/to/large/drive/checkpoints
 
 experiments:
-  # DINOv3 policy on franka_sim hammer_nails, told which nail to hit by the
-  # target mask (an extra camera stream) instead of language. In/out:
-  # [ee_pose, gripper command] (state_dim/action_dim 8, from the task config).
-  # Needs on the training box: franka_sim installed (FRANKA_SIM_PATH for
-  # infra/setup.sh, for the sim eval) and an HF login with access to the gated
-  # facebook/dinov3-vits16-pretrain-lvd1689m (HF_TOKEN; also used to push
-  # checkpoints to suhrudhsarathy/<name>).
-  - name: dit_cross_attn_dino_hammer_nails_mask
+  # Data scaling: the same DINOv3 policy on franka_sim hammer_nails_long
+  # (2-6 nails per episode, delta_ee_pose actions; see
+  # configs/task/franka_hammer_nails_long.yaml), trained on 50, 200 and all
+  # 500 demo episodes (task.config.num_episodes = train + val). The task config
+  # holds out the same 10 validation episodes for every run and takes episodes
+  # in one seeded order, so the training sets are nested: 40 < 190 < 490
+  # episodes, and the same on every rerun.
+  # Needs on the training box: franka_sim installed (for the sim eval) and an
+  # HF login with access to the gated facebook/dinov3-vits16-pretrain-lvd1689m
+  # (HF_TOKEN; also used to push checkpoints to suhrudhsarathy/<name>) --
+  # infra/bootstrap.sh sets both up.
+  - name: dit_cross_attn_dino_hammer_nails_long_50ep
     overrides:
       - model=dit_cross_attn_with_dino
-      - task=franka_hammer_nails
+      - task=franka_hammer_nails_long
+      - task.config.num_episodes=50
       # One sim episode per eval is too noisy to pick best_model_success.
       - trainer.eval.eval_episodes=10
 
-  # Metaworld runs, paused while the franka experiment runs on its own.
+  - name: dit_cross_attn_dino_hammer_nails_long_200ep
+    overrides:
+      - model=dit_cross_attn_with_dino
+      - task=franka_hammer_nails_long
+      - task.config.num_episodes=200
+      - trainer.eval.eval_episodes=10
+
+  - name: dit_cross_attn_dino_hammer_nails_long_500ep
+    overrides:
+      - model=dit_cross_attn_with_dino
+      - task=franka_hammer_nails_long
+      - task.config.num_episodes=500 # the whole dataset
+      - trainer.eval.eval_episodes=10
+
+  # Metaworld runs, paused while the franka experiments run on their own.
   # - name: dit_cross_attn_disassemble
   #   overrides:
   #     - model=dit_cross_attn

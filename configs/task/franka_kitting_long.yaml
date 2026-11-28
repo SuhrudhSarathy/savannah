@@ -18,5 +18,6 @@ config:
   batch_size: 32
   num_workers: 4
   train_fraction: 0.98 # 500 episodes -> 10 for validation
+  num_episodes: null # cap total episodes used (random subset, then split); null = all
   use_language: true # one instruction: "put all the parts in the kit tray"
   augmentation: ${augmentation}

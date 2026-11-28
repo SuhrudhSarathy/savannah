@@ -15,6 +15,8 @@ from savannah.data.augmentation import AugmentationConfig, ObservationAugmenter
 from savannah.data.dataset import DataSetConfig
 from savannah.tasks.franka_sim import (
     ACTION_KEY,
+    ACTION_MODES,
+    DELTA_ACTION_KEY,
     JOINT_ACTION_HIGH,
     JOINT_ACTION_KEY,
     JOINT_STATE_KEY,
@@ -36,6 +38,9 @@ OBS_HORIZON, ACTION_HORIZON = 2, 4
 
 JOINT_LOW = [-1.0, -1.0, -1.0, -2.5, -1.0, 0.5, -1.0, 0.0]
 JOINT_HIGH = [1.0, 1.0, 1.0, -0.5, 1.0, 2.5, 1.0, 1.0]
+# Shaped like franka_sim_hammer_nails_long_2-6's action.delta_ee_pose stats.
+DELTA_LOW = [-0.03, -0.03, -0.05, -0.08, -0.1, -0.4, 0.0]
+DELTA_HIGH = [0.03, 0.03, 0.03, 0.08, 0.1, 0.4, 1.0]
 
 
 def fake_meta(with_mask: bool):
@@ -44,6 +49,7 @@ def fake_meta(with_mask: bool):
         JOINT_STATE_KEY: {"shape": [8]},
         ACTION_KEY: {"shape": [8]},
         JOINT_ACTION_KEY: {"shape": [8]},
+        DELTA_ACTION_KEY: {"shape": [7]},
         "observation.images.front": {"shape": [256, 256, 3]},
         "observation.images.wrist": {"shape": [256, 256, 3]},
     }
@@ -52,11 +58,14 @@ def fake_meta(with_mask: bool):
     stats = {
         ACTION_KEY: {"min": EE_LOW, "max": EE_HIGH},
         JOINT_ACTION_KEY: {"min": JOINT_LOW, "max": JOINT_HIGH},
+        DELTA_ACTION_KEY: {"min": DELTA_LOW, "max": DELTA_HIGH},
     }
     return SimpleNamespace(features=features, stats=stats)
 
 
-def make_task(monkeypatch, cameras=("front", "wrist"), with_mask=True, **overrides):
+def make_task(
+    monkeypatch, cameras=("front", "wrist"), with_mask=True, task_args=None, **overrides
+):
     monkeypatch.setattr(
         franka_sim, "_load_lerobot_meta", lambda repo_id: fake_meta(with_mask)
     )
@@ -73,7 +82,12 @@ def make_task(monkeypatch, cameras=("front", "wrist"), with_mask=True, **overrid
             **overrides,
         }
     )
-    return FrankaSimTask(config, torch.device("cpu"))
+    mode = ACTION_MODES.get(config.action_key)
+    task_args = {
+        **({"action_dim": mode.action_dim} if mode else {}),
+        **(task_args or {}),
+    }
+    return FrankaSimTask(config, torch.device("cpu"), **task_args)
 
 
 def pose(x=0.4, qx=0.9, qy=0.2):
@@ -349,3 +363,111 @@ def test_joint_mode_eval_state_comes_from_joint_positions(monkeypatch):
     state = task.preprocess_observation(obs)[ObservationKey.state]
     raw = np.concatenate([obs["joint_pos"], [0.0]]).astype(np.float32)
     torch.testing.assert_close(state[0, 0], task._normalize(torch.from_numpy(raw)))
+
+
+# ------------------------------ delta_ee_pose ------------------------------
+
+
+def make_delta_task(monkeypatch, **kwargs):
+    return make_task(monkeypatch, action_key=DELTA_ACTION_KEY, **kwargs)
+
+
+def test_delta_mode_is_7_dim_and_rolls_out_in_delta_ee_pose(monkeypatch):
+    task = make_delta_task(monkeypatch)
+    assert task.mode.action_dim == 7
+    assert task.mode.env_action_mode == "delta_ee_pose"
+    assert task.action_space == "delta_ee_pose"
+    deltas = task.delta_timestamps()
+    # The ee-pose state, delta commands (past + horizon).
+    assert POSE_KEY in deltas and DELTA_ACTION_KEY in deltas
+    assert len(deltas[DELTA_ACTION_KEY]) == OBS_HORIZON + ACTION_HORIZON
+
+
+def test_delta_mode_rejects_8_dim_actions(monkeypatch):
+    with pytest.raises(ValueError, match="7-dim actions"):
+        make_delta_task(monkeypatch, task_args={"action_dim": 8})
+
+
+def test_delta_state_and_actions_use_separate_ranges(monkeypatch):
+    task = make_delta_task(monkeypatch)
+    stats = task.normalization_stats()
+    # The state is the ee pose, normalized with the absolute ee-pose range.
+    assert len(stats["state"]["low"]) == 8 and "quaternion" in stats["state"]
+    assert stats["state"]["high"][:3] == pytest.approx(EE_HIGH[:3])
+    # The actions are deltas with their own range, no quaternion handling.
+    assert len(stats["actions"]["low"]) == 7 and "quaternion" not in stats["actions"]
+    assert stats["actions"]["high"][:6] == pytest.approx(DELTA_HIGH[:6])
+
+    # Same state as ee_pose mode.
+    ee = make_task(monkeypatch)
+    raw = torch.from_numpy(np.concatenate([pose(), [0.5]]).astype(np.float32))
+    torch.testing.assert_close(
+        task.make_state(raw[:7], raw[7:]), ee.make_state(raw[:7], raw[7:])
+    )
+
+
+def test_delta_format_batch(monkeypatch):
+    task = make_delta_task(monkeypatch)
+    T, H = OBS_HORIZON, ACTION_HORIZON
+    # A delta whose 5th value is negative: must NOT be flipped like a qx.
+    delta = torch.tensor([0.01, -0.02, 0.005, 0.05, -0.08, 0.3])
+    gripper = torch.arange(T + H, dtype=torch.float32).mul(0.1)
+    commands = torch.cat([delta.expand(T + H, 6), gripper[:, None]], -1).expand(
+        2, -1, -1
+    )
+    batch = {
+        POSE_KEY: torch.from_numpy(np.tile(pose(), (2, T, 1))),
+        DELTA_ACTION_KEY: commands.clone(),
+    }
+    for cam in task.config.cameras:
+        batch[f"observation.images.{cam}"] = torch.rand(2, T, 3, 32, 32)
+
+    out = task.format_batch(batch)
+    assert out[ObservationKey.state].shape == (2, T, 8)
+    assert out[ObservationKey.gt_actions].shape == (2, H, 7)
+    # The state's gripper is the previous command's (its last value).
+    expected = torch.from_numpy(np.concatenate([pose(), [0.1]]).astype(np.float32))
+    torch.testing.assert_close(
+        out[ObservationKey.state][0, 1], task._normalize(expected, "state")
+    )
+    # The first target is the command at offset 0, recovered exactly.
+    np.testing.assert_allclose(
+        task.postprocess_action(out[ObservationKey.gt_actions][0, 0]),
+        np.concatenate([delta.numpy(), [0.2]]),
+        atol=1e-6,
+    )
+
+
+def test_delta_actions_are_clipped_to_the_demo_range(monkeypatch):
+    task = make_delta_task(monkeypatch)
+    high = task.postprocess_action(torch.full((7,), 50.0))
+    np.testing.assert_allclose(high, DELTA_HIGH, rtol=1e-6)
+    low = task.postprocess_action(torch.full((7,), -50.0))
+    np.testing.assert_allclose(low, DELTA_LOW, rtol=1e-6)
+
+
+def test_delta_eval_state_matches_ee_pose_mode(monkeypatch):
+    env = FrankaSimObservation(FakeFrankaGymEnv(None))
+    obs, _ = env.reset()
+    delta = make_delta_task(monkeypatch, cameras=("front",))
+    ee = make_task(monkeypatch, cameras=("front",))
+    torch.testing.assert_close(
+        delta.preprocess_observation(obs)[ObservationKey.state],
+        ee.preprocess_observation(obs)[ObservationKey.state],
+    )
+
+
+# ------------------------------ eval layouts ------------------------------
+
+
+def test_task_kwargs_lists_become_tuples(monkeypatch):
+    task = make_task(monkeypatch, task_args={"task_kwargs": {"num_nails": [2, 6]}})
+    assert task.task_kwargs == {"num_nails": (2, 6)}
+    assert make_task(monkeypatch).task_kwargs == {}
+
+
+def test_get_metrics_uses_the_episodes_own_count(monkeypatch):
+    task = make_task(monkeypatch)
+    task._num_subgoals = 6  # the most nails an episode can have
+    assert task.get_metrics({"progress": 1, "num_steps": 3}).startswith("progress: 1/3")
+    assert task.get_metrics({"progress": 1}).startswith("progress: 1/6")

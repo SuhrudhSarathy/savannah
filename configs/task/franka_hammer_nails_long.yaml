@@ -1,20 +1,29 @@
 _target_: savannah.tasks.franka_sim.FrankaSimTask
-# Policy in/out: [x, y, z, qw, qx, qy, qz, gripper]. Model configs that read
+# State 8 ([ee pose, gripper command]), actions 7 (delta_ee_pose). Model configs that read
 # ${task.state_dim} / ${task.action_dim} pick these up.
 state_dim: 8
-action_dim: 8
+action_dim: 7 # delta_ee_pose: dx dy dz rx ry rz + gripper (8 for ee_pose / joint_pos)
+# franka_sim task overrides for the sim-eval env; must match the recording
+# (scripts/record_hammer_long.sh: --task-kwargs 'num_nails=(2,6)').
+task_kwargs:
+  num_nails: [2, 6]
 config:
   _target_: savannah.data.dataset.DataSetConfig
-  repo_id: suhrudhsarathy/franka_sim_hammer_nails_long2
+  repo_id: suhrudhsarathy/franka_sim_hammer_nails_long_2-6
   env_name: hammer_nails_long # franka_sim task the dataset was recorded from
   fps: 20
-  cameras: ["front", "wrist", "side"]
-  action_key: action.joint_pos # policy in/out: [7 joint positions, gripper command]; or action.ee_pose
+  cameras: ["front", "wrist"]
+  action_key: action.delta_ee_pose # [ee displacement (dxyz + rotation vector), gripper]; or action.ee_pose / action.joint_pos (action_dim 8)
   image_size: 224 # dataset videos are 256x256; resized for the vision backbone
   obs_horizon: 2
   action_horizon: ${model.action_horizon}
-  batch_size: 1
+  batch_size: 32
   num_workers: 4
-  train_fraction: 0.98 # 500 episodes -> 10 for validation
+  train_fraction: 0.98 # unused while val_episodes is set
+  # The same 10 episodes validate every run; num_episodes (train + val) caps
+  # the rest, nested across caps: 50 -> 40 train, 200 -> 190, 500 -> 490.
+  val_episodes: 10
+  split_seed: 0 # fixed episode order -> the same split on every run
+  num_episodes: null # cap total episodes used (train + val); null = all
   use_language: false # one instruction: "pick up the hammer and hit all the nails"
   augmentation: ${augmentation}

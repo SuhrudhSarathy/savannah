@@ -60,12 +60,24 @@ def compose_cfg(task: str, *overrides: str):
         )
 
 
-# A raw arm state per action mode, and its command range.
-ARM = {
-    franka_sim.ACTION_KEY: [0.4, 0.0, 0.3, 0.0, 1.0, 0.0, 0.0],
-    franka_sim.JOINT_ACTION_KEY: [0.1, -0.2, 0.3, -1.5, 0.2, 1.5, -0.1],
+# A raw arm state and arm command per action mode, and the command ranges.
+POSE = [0.4, 0.0, 0.3, 0.0, 1.0, 0.0, 0.0]
+JOINTS = [0.1, -0.2, 0.3, -1.5, 0.2, 1.5, -0.1]
+ARM_STATE = {
+    franka_sim.ACTION_KEY: POSE,
+    franka_sim.JOINT_ACTION_KEY: JOINTS,
+    franka_sim.DELTA_ACTION_KEY: POSE,
+}
+ARM_COMMAND = {
+    franka_sim.ACTION_KEY: POSE,
+    franka_sim.JOINT_ACTION_KEY: JOINTS,
+    franka_sim.DELTA_ACTION_KEY: [0.01, -0.01, 0.0, 0.02, 0.0, -0.1],
 }
 RANGES = {
+    franka_sim.DELTA_ACTION_KEY: (
+        [-0.03, -0.03, -0.05, -0.08, -0.1, -0.4, 0.0],
+        [0.03, 0.03, 0.03, 0.08, 0.1, 0.4, 1.0],
+    ),
     franka_sim.ACTION_KEY: (
         [0.2, -0.5, 0.05, 0.0, 0.85, -0.5, 0.0, 0.0],
         [0.7, 0.5, 0.6, 0.0, 1.0, 0.5, 0.0, 1.0],
@@ -83,6 +95,7 @@ def fake_meta(cameras):
         franka_sim.JOINT_STATE_KEY: {"shape": [8]},
         franka_sim.ACTION_KEY: {"shape": [8]},
         franka_sim.JOINT_ACTION_KEY: {"shape": [8]},
+        franka_sim.DELTA_ACTION_KEY: {"shape": [7]},
         **{f"observation.images.{c}": {"shape": [256, 256, 3]} for c in cameras},
     }
     stats = {key: {"min": lo, "max": hi} for key, (lo, hi) in RANGES.items()}
@@ -95,16 +108,18 @@ def dataset_batch(cfg, task):
     joints, which the task drops)."""
     data = cfg.task.config
     oh, horizon, size = data.obs_horizon, cfg.model.action_horizon, data.image_size
-    arm = torch.tensor(ARM[data.action_key])
+    arm = torch.tensor(ARM_STATE[data.action_key])
     measured = (
         arm
         if task.mode.state_key == franka_sim.POSE_KEY
         else (torch.cat([arm, torch.tensor([0.04])]))
     )
-    command = torch.cat([arm, torch.tensor([1.0])])
+    command = torch.cat(
+        [torch.tensor(ARM_COMMAND[data.action_key]), torch.tensor([1.0])]
+    )
     batch = {
         task.mode.state_key: measured.expand(B, oh, -1).clone(),
-        data.action_key: command.expand(B, oh + horizon, 8).clone(),
+        data.action_key: command.expand(B, oh + horizon, -1).clone(),
     }
     for cam in data.cameras:
         batch[f"observation.images.{cam}"] = torch.rand(B, oh, 3, size, size)
@@ -113,20 +128,22 @@ def dataset_batch(cfg, task):
 
 @pytest.mark.parametrize(
     "action_key",
-    [franka_sim.ACTION_KEY, franka_sim.JOINT_ACTION_KEY],
-    ids=["ee_pose", "joint_pos"],
+    [franka_sim.ACTION_KEY, franka_sim.JOINT_ACTION_KEY, franka_sim.DELTA_ACTION_KEY],
+    ids=["ee_pose", "joint_pos", "delta_ee_pose"],
 )
 @pytest.mark.parametrize("image_size", [224, 128])
 def test_dino_policy_trains_and_acts_on_hammer_nails(
     monkeypatch, image_size, action_key
 ):
+    action_dim = franka_sim.ACTION_MODES[action_key].action_dim
     cfg = compose_cfg(
         "franka_hammer_nails_long",
         f"task.config.image_size={image_size}",
         f"task.config.action_key={action_key}",
+        f"task.action_dim={action_dim}",
     )
-    assert cfg.model.state_dim == 8 and cfg.model.action_dim == 8
-    assert cfg.model.num_cameras == 3  # front, wrist, target_mask
+    assert cfg.model.state_dim == 8 and cfg.model.action_dim == action_dim
+    assert cfg.model.num_cameras == len(cfg.task.config.cameras)
 
     monkeypatch.setattr(
         franka_sim,
@@ -149,8 +166,8 @@ def test_dino_policy_trains_and_acts_on_hammer_nails(
     policy.eval()
     with torch.no_grad():
         actions = policy.compute_action(batch).actions
-    assert actions.shape == (B, cfg.model.action_horizon, 8)
-    assert task.postprocess_action(actions[0, 0]).shape == (8,)
+    assert actions.shape == (B, cfg.model.action_horizon, action_dim)
+    assert task.postprocess_action(actions[0, 0]).shape == (action_dim,)
 
 
 def test_metaworld_default_keeps_its_dims():

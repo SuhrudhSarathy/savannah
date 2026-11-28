@@ -44,10 +44,25 @@ class DataSetConfig:
     num_workers: int = 4
     train_fraction: float = 0.95
 
-    # Cap the number of episodes used for validation (None = use all).
-    # Useful when the val split is large and running full val every eval
-    # is too slow. Currently only honored by ABCPutBottlesTask.
+    # Cap the total number of episodes used, train + val (None = use all).
+    # For LeRobot datasets the episodes are taken in a fixed order shuffled
+    # by `split_seed` (see split_episodes), so smaller caps are subsets of
+    # larger ones -- e.g. 500-episode dataset, num_episodes=50,
+    # train_fraction=0.9 -> 45 train / 5 val. For ABCPutBottlesTask's native
+    # layout (separate train/val dirs) it caps the train episodes only.
+    num_episodes: Optional[int] = None
+
+    # Number of episodes used for validation (None = train_fraction decides).
+    # For LeRobot datasets: the first `val_episodes` episodes of the seeded
+    # order are always the validation set, whatever `num_episodes` is, so
+    # runs on different amounts of data validate on the same episodes;
+    # train_fraction is then unused. For ABCPutBottlesTask: a cap on the
+    # episodes read from its val dir.
     val_episodes: Optional[int] = None
+
+    # Seed of the episode order the train/val split is drawn from (LeRobot
+    # datasets). The same seed gives the same split on every run.
+    split_seed: int = 0
 
     # Cache decoded (and resized) samples in memory after first access,
     # so each sample is only decoded once across all epochs.
@@ -121,6 +136,40 @@ class _LanguageKeyDataset(Dataset):
         return item
 
 
+def split_episodes(
+    total: int,
+    *,
+    num_episodes: Optional[int] = None,
+    val_episodes: Optional[int] = None,
+    train_fraction: float = 0.95,
+    seed: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(train, val) episode indices of a `total`-episode dataset.
+
+    Episodes are taken in one order shuffled by `seed`, so the split is the
+    same on every run, and a smaller `num_episodes` (train + val) uses a
+    subset of a larger one's episodes. With `val_episodes`, the first that
+    many episodes of the order are the validation set for every
+    `num_episodes`, and the next `num_episodes - val_episodes` are trained
+    on; otherwise the first `num_episodes` are split by `train_fraction`.
+    """
+    used = total if num_episodes is None else num_episodes
+    if not 0 < used <= total:
+        raise ValueError(f"num_episodes={num_episodes} out of range (1, {total}]")
+    order = np.random.default_rng(seed).permutation(total)
+
+    if val_episodes is not None:
+        if not 0 < val_episodes < used:
+            raise ValueError(
+                f"val_episodes={val_episodes} must be in [1, {used}) "
+                f"(num_episodes={used}), to leave episodes to train on"
+            )
+        return order[val_episodes:used], order[:val_episodes]
+
+    split_idx = int(used * train_fraction)
+    return order[:split_idx], order[split_idx:used]
+
+
 class LerobotDatasetWrapper:
     """A wrapper/factory for handling LeRobot datasets scalably."""
 
@@ -170,20 +219,25 @@ class LerobotDatasetWrapper:
             video_backend="torchcodec",
         )
 
-        num_episodes = full_dataset.num_episodes
-        all_episodes = np.arange(num_episodes)
-        np.random.shuffle(all_episodes)
-        split_idx = int(num_episodes * config.train_fraction)
-
-        train_episodes = set(all_episodes[:split_idx].tolist())
+        try:
+            train_episodes, val_episodes = split_episodes(
+                full_dataset.num_episodes,
+                num_episodes=config.num_episodes,
+                val_episodes=config.val_episodes,
+                train_fraction=config.train_fraction,
+                seed=config.split_seed,
+            )
+        except ValueError as e:
+            raise ValueError(f"{config.repo_id}: {e}") from e
 
         # Vectorized frame-to-episode mapping — no Python loop needed
         episode_indices = np.array(full_dataset.hf_dataset["episode_index"])
         all_frame_indices = np.arange(len(full_dataset))
 
-        train_mask = np.isin(episode_indices, list(train_episodes))
+        train_mask = np.isin(episode_indices, train_episodes)
+        val_mask = np.isin(episode_indices, val_episodes)
         train_indices = all_frame_indices[train_mask].tolist()
-        val_indices = all_frame_indices[~train_mask].tolist()
+        val_indices = all_frame_indices[val_mask].tolist()
 
         train_dataset = Subset(full_dataset, train_indices)
         val_dataset = Subset(full_dataset, val_indices)

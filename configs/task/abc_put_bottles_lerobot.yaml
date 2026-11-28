@@ -11,6 +11,7 @@ config:
   action_horizon: ${model.action_horizon}
   batch_size: 32
   train_fraction: 0.995
+  num_episodes: null # cap total episodes used (random subset, then split); null = all
   num_workers: 4
   use_language: false
   augmentation: ${augmentation}

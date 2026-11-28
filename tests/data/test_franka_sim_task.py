@@ -61,7 +61,12 @@ def test_requires_env_name():
 
 
 def test_norm_stats_from_hub_metadata(task):
-    stats = task._get_norm_stats()
+    ranges = task._get_norm_stats()
+    # ee_pose mode: state and actions share one range.
+    assert ranges["state"] is not None
+    for k in ("low", "high"):
+        np.testing.assert_array_equal(ranges["state"][k], ranges["actions"][k])
+    stats = ranges["actions"]
     assert stats["low"].shape == (8,)
     assert np.all(stats["high"] > stats["low"])
     assert (stats["low"][7], stats["high"][7]) == (0.0, 1.0)  # gripper
