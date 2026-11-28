@@ -255,6 +255,10 @@ class LerobotDatasetWrapper:
         if config.num_workers > 0:
             loader_kwargs["persistent_workers"] = True
             loader_kwargs["prefetch_factor"] = 4
+            # fork()ing after CUDA / the HF vision backbone are initialised
+            # deadlocks the workers (torchcodec decode) -> training hangs on
+            # the first batch. Spawn fresh worker processes instead.
+            loader_kwargs["multiprocessing_context"] = "spawn"
 
         train_loader = DataLoader(
             train_dataset,

@@ -1,15 +1,15 @@
 defaults:
-  - model: dit_cross_attn
-  - task: metaworld_button_press
+  - model: dit_cross_attn_with_dino
+  - task: franka_hammer_nails_long
   - augmentation: default
   - _self_
 
 overfit:
-  batch_size: 1
+  batch_size: 4
   image_size: ${task.config.image_size}
   episode_index: 0
   frame_index: null
-  steps: 10000
+  steps: 4000
   lr: 1.0e-4
   log_every: 1
   ema_decay: 0.999

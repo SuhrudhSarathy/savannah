@@ -45,7 +45,12 @@ def main(cfg: DictConfig) -> None:
         breakdown["other"],
     )
 
-    train_config = TrainConfig(**cfg.trainer)
+    # Resolve interpolations (e.g. ${hydra:...}) now; they can't be resolved
+    # later from the SIGINT handler, where HydraConfig is no longer set.
+    trainer_cfg = OmegaConf.to_container(cfg.trainer, resolve=True)
+    train_config = OmegaConf.to_object(
+        OmegaConf.merge(OmegaConf.structured(TrainConfig), trainer_cfg)
+    )
     exp_logger = ExperimentLogger(
         project_name=cfg.wandb.project,
         config=OmegaConf.to_container(cfg, resolve=True),
