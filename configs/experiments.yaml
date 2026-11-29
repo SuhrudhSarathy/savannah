@@ -9,8 +9,8 @@
 # VRAM one run needs, used to fit several runs on a single GPU (never more
 # runs than experiments). A trainable DINOv3 ViT-S on 2 cameras x 2 frames at
 # 224 px, batch 32, is a rough 15-20 GB estimate.
-vram_per_run_gb: 24
-# checkpoint_root: /path/to/large/drive/checkpoints
+vram_per_run_gb: 10
+checkpoint_root: /mnt/DataDrive/suhrudh/checkpoints_new
 
 experiments:
   # Data scaling: the same DINOv3 policy on franka_sim hammer_nails_long
