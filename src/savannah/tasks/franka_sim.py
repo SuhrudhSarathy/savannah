@@ -587,8 +587,11 @@ class FrankaSimTask(BaseRobotTask):
             images.append(img.unsqueeze(0).to(self.device))  # (1, T, C, H, W)
 
         result = {ObservationKey.images: images, ObservationKey.state: state}
-        if self.config.use_language and self._instruction is not None:
-            result[ObservationKey.language] = [self._instruction]
+        # An `instruction` in the obs (one per env, e.g. from franka_sim's batched
+        # benchmark) wins over the one reset_env cached for this task's own env.
+        instruction = obs_list[-1].get("instruction", self._instruction)
+        if self.config.use_language and instruction is not None:
+            result[ObservationKey.language] = [str(instruction)]
         return result
 
     def preprocess_observation(self, obs: Dict[str, Any]) -> Dict[str, torch.Tensor]:

@@ -471,3 +471,17 @@ def test_get_metrics_uses_the_episodes_own_count(monkeypatch):
     task._num_subgoals = 6  # the most nails an episode can have
     assert task.get_metrics({"progress": 1, "num_steps": 3}).startswith("progress: 1/3")
     assert task.get_metrics({"progress": 1}).startswith("progress: 1/6")
+
+
+def test_per_obs_instruction_wins_over_the_tasks_own(monkeypatch):
+    """Batched benchmarks (franka_sim.policies.savannah) give each env's obs its
+    own instruction; it must win over the one reset_env cached for the task."""
+    env = FrankaSimObservation(FakeFrankaGymEnv(None))
+    obs, _ = env.reset()
+    task = make_task(monkeypatch, cameras=("front",), use_language=True)
+    task._instruction = "hit the left nail"  # from the task's own reset_env
+    assert task.preprocess_observation(obs)[ObservationKey.language] == [
+        "hit the left nail"
+    ]
+    out = task.preprocess_observation({**obs, "instruction": "hit the right nail"})
+    assert out[ObservationKey.language] == ["hit the right nail"]

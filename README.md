@@ -97,6 +97,24 @@ them (falling back to Metaworld's 4), so it trains on them without overrides:
 backbone takes any `image_size` that's a multiple of 16. Other model configs still need
 `model.state_dim=8 model.action_dim=8`.
 
+For franka_sim's benchmark numbers (50 fixed episodes per task, success / wrong-target / progress /
+per-count metrics, videos), franka_sim runs savannah checkpoints itself through its
+`franka_sim.policies.savannah` policy, which reads the eval settings from the checkpoint:
+
+```bash
+uv run python -m franka_sim.evaluate --policy savannah \
+    --policy-kwargs '{"pretrained": "suhrudhsarathy/<run>", "subfolder": "best_model_success"}' --videos 4
+```
+
+To score checkpoints on your own fixed set of episodes (e.g. specific nail counts), write a
+franka_sim suite and run `uv run python -m franka_sim.suite run <suite.yaml> --policy savannah
+--policy-kwargs '{"pretrained": ...}'`: every checkpoint plays exactly the same episodes, and you get
+per-entry and pooled suite stats plus a video of every episode (see franka_sim's README).
+
+The same policy works in franka_sim's DAgger and remote policy serving. savannah's own sim eval
+(during training, and `scripts/eval/eval.py`) stays a quick single-env check on the same episode
+schedule.
+
 All task configs live in `configs/task/`. Train-time image and state augmentation (crop, color
 jitter, speckle noise, state noise, random camera/state masking, all decaying over training) is
 configured in `configs/augmentation/default.yaml` (`src/savannah/data/augmentation.py`).
